@@ -118,7 +118,8 @@ void pk_log(const uint8_t *f, size_t fn, const uint8_t *l, size_t ln) {
 }
 static NSString *profile(void) { const char *p = getenv("PEEK_PROFILE"); return p && *p ? @(p) : @"main"; }
 static NSString *home_dir(void) {
-  NSString *d = [NSHomeDirectory() stringByAppendingPathComponent:@".peek"];
+  const char *h = getenv("HOME");   // the same home the commands use, so the two can never disagree
+  NSString *d = [(h && *h ? @(h) : NSHomeDirectory()) stringByAppendingPathComponent:@".peek"];
   mkdir(d.fileSystemRepresentation, 0700); return d;
 }
 

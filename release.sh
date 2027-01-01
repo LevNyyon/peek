@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 export PATH="$HOME/.blood/bin:$PATH"
-VERSION=0.5.2
+VERSION=0.5.3
 blood build peek.main -o ./peek
 rm -rf dist && mkdir dist
 cp -R 06-page/. dist/ && rm -f dist/CONTEXT.md
