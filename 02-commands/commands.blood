@@ -437,7 +437,7 @@ fn act(line: str, r: peek.rules.Rules) -> str needs { Web, std.sys.Env, std.sys.
             let kept: str = if r.ask.is_empty() { "no press is kept for a person" } else { "presses named ${std.text.join(r.ask, ", ")} are for a person" }
             let scripts: str = if peek.rules.limited(r) && !r.js { "js off" } else { "js on" }
             let sealed: str = if r.strict { ", strict" } else { "" }
-            "ok: peek 0.5.1, profile $profile, ${took(out, n)}, $limits$sealed, $kept, $scripts"
+            "ok: peek 0.5.2, profile $profile, ${took(out, n)}, $limits$sealed, $kept, $scripts"
         }
         "quit" => "ok: closed"
         "help" => peek.rules.HELP
