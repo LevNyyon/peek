@@ -185,15 +185,16 @@ ask before: <span>export</span></div></div>
 // file (what lands in the project's folder: [name, title, body]). Lines come in one by one; a step button jumps to its run; with
 // reduced motion a run is shown whole.
 const SCENES = [
-  { name: 'Reads a page', where: 'Step 02-collect · app.acme.example', lines: [
+  { name: 'Reads and presses', where: 'Step 02-collect · app.acme.example', lines: [
     ['cmd', 'peek open app.acme.example/invoices'], ['out', 'ok\nnew page: Invoices · Acme'],
     ['cmd', 'peek see'], ['out', '2 text "Search invoices"\n3 checkbox "Only unpaid"\n4 link "Invoice 2041"\n5 button "Export"\n6 button "Pay now"'],
-    ['file', ['02-collect/peek.log', 'Opened Invoices · Acme', 'The step wrote down where it went. Nothing it read is kept.']]] },
+    ['cmd', 'peek click 5'], ['good', 'ok\ndownloaded: 02-collect/downloads/invoices.csv'],
+    ['file', ['02-collect/downloads', 'invoices.csv', 'It pressed Export. The download lands in the folder of the step that asked for it.']]] },
   { name: 'Says what changed', where: 'Step 02-collect · app.acme.example', lines: [
     ['cmd', 'peek click 3'], ['out', 'ok\n~ 3 checkbox "Only unpaid" [on]\n+ 8 link "Invoice 2038"'],
-    ['cmd', 'peek click 5'], ['good', 'ok\ndownloaded: 02-collect/downloads/invoices.csv'],
-    ['file', ['02-collect/downloads', 'invoices.csv', 'A download lands in the folder of the step that asked for it.']]] },
-  { name: 'Leaves a press to you', where: 'Step 03-pay · app.acme.example', lines: [
+    ['cmd', 'peek click 8'], ['good', 'ok\nnew page: Invoice 2038 · Acme'],
+    ['file', ['02-collect/peek.log', 'Opened Invoice 2038 · Acme', 'The step wrote down where it went. Nothing it read is kept.']]] },
+  { name: 'Stops at a press you named', where: 'Step 03-pay · app.acme.example', lines: [
     ['cmd', 'peek click 4'], ['out', 'ok\nnew page: Invoice 2041 · Acme'],
     ['cmd', 'peek click 6'], ['stop', 'error: left to a person: button "Pay now". This project does not let an agent press it.'],
     ['file', ['WAITING.md', 'button "Pay now"', 'In 03-pay, on Invoice 2041 · Acme. It waits here until you press it yourself.']]] },
