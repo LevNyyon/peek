@@ -1,0 +1,15 @@
+Package {
+    name: "peek"
+    version: "0.1.0"
+    entry: "peek.main"
+    test_deps: [Dep { name: "verify", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["pk_*"]
+        macos: Link {
+            c_sources: ["01-engine/webkit.m", "03-logins/chrome.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["Cocoa", "WebKit", "Security"]
+            libs: ["sqlite3"]
+        }
+    }
+}

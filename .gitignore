@@ -1,0 +1,7 @@
+.DS_Store
+/peek
+/dist
+.blood/
+deploy.jsonc
+.wrangler/
+peek.log

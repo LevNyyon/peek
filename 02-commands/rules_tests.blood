@@ -1,0 +1,235 @@
+namespace peek.rules
+
+test "a site gets its own cookies and the ones under it" {
+    assert belongs("github.com", "github.com")
+    assert belongs(".github.com", "github.com")
+    assert belongs("gist.github.com", "GitHub.com")
+}
+
+test "a look-alike site gets nothing" {
+    assert !belongs("evilgithub.com", "github.com")
+    assert !belongs("github.com.evil.org", "github.com")
+    assert !belongs("github.com", "gist.github.com")
+}
+
+test "nobody can ask for every site at once" {
+    assert !belongs("github.com", "com")
+    assert !belongs("github.com", "")
+    assert !belongs("github.com", ".")
+}
+
+test "any host under a site belongs to it, and gluing letters in front never does" {
+    verify.property(seed: 1, trials: 500) { mut t =>
+        let a: str = "a${t.pick(1000u64)}"
+        let b: str = "b${t.pick(1000u64)}"
+        belongs("$a.$b.com", "$b.com") && belongs(".$b.com", "$b.com") && !belongs("$a$b.com", "$b.com") && !belongs("$b.com.$a.org", "$b.com")
+    }
+}
+
+// True when `s` is one quoted string: no quote or line break inside it ends it early.
+fn one_string(s: str) -> bool {
+    if s.len() < 2 || s.byte(0) != 34 || s.byte(s.len() - 1) != 34 { return false }
+    let escaped = false
+    for i in 1..s.len() - 1 {
+        let b = s.byte(i)
+        if b == 10 || b == 13 { return false }
+        if escaped {
+            escaped = false
+        } else if b == 92 {
+            escaped = true
+        } else if b == 34 {
+            return false
+        }
+    }
+    !escaped
+}
+
+test "whatever an agent types stays text inside the page's script, it can never become code" {
+    assert one_string(js_str("plain"))
+    assert one_string(js_str("\");alert(1);(\""))
+    assert one_string(js_str("ends with a slash \\"))
+    verify.property(seed: 2, trials: 500) { mut t =>
+        let bits = ["\"", "\\", "\n", "\r", "a", " ", "'", ");", "\\\"", "</script>"]
+        let s = ""
+        for _ in 0..t.pick(12u64) { s.push(bits[t.pick(10u64)]) }
+        one_string(js_str(s))
+    }
+}
+
+test "the first word is the command and the rest is kept as written" {
+    let c = split("  FILL 3  Dana  Cohen ")
+    assert c.verb == "fill"
+    assert c.rest == "3  Dana  Cohen"
+    assert split("see").rest == ""
+}
+
+test "an address without a start gets https, a page on this computer gets http" {
+    assert address("example.com") == "https://example.com"
+    assert address("localhost:3000/x") == "http://localhost:3000/x"
+    assert address("http://a.b") == "http://a.b"
+}
+
+test "keys are known by name, with what is held down" {
+    assert key_of("Enter") is .Some(k) && k.code == 36 && k.mods == 0
+    assert key_of("cmd+a") is .Some(k) && k.code == 0 && k.mods == 1048576
+    assert key_of("shift+Tab") is .Some(k) && k.code == 48 && k.mods == 131072
+    assert key_of("cmd+shift+z") is .Some(k) && k.code == 6 && k.mods == 1179648
+    assert key_of("banana").is_none()
+    assert key_of("hyper+a").is_none()
+    assert key_of("cmd+").is_none()
+}
+
+test "a screen size is a name or two sensible numbers" {
+    assert size_of("mobile") is .Some(s) && s.w == 390
+    assert size_of("1024x768") is .Some(s) && s.w == 1024 && s.h == 768
+    assert size_of("1024 768") is .Some(s) && s.h == 768
+    assert size_of("10 10").is_none()
+    assert size_of("wide").is_none()
+}
+
+test "only browsers it knows can be imported from" {
+    assert browser("Chrome") is .Some(b) && b.service == "Chrome Safe Storage"
+    assert browser("netscape").is_none()
+}
+
+test "a project's rules file is read line by line, and remarks are skipped" {
+    let r = parse_rules("# ours\nprofile: shop\nsites: Shop.example, accounts.google.com\n# ask before: everything\nask before: Pay, delete\n")
+    assert r.profile == "shop"
+    assert r.sites.len() == 2 && r.sites[0] == "shop.example"
+    assert r.ask.len() == 2 && r.ask[0] == "pay"
+    assert !r.js
+}
+
+test "an empty rules file limits nothing" {
+    let r = parse_rules("")
+    assert may_open("https://anything.example/x", r.sites)
+    assert !needs_person("Pay now", r.ask)
+}
+
+test "a project's browser opens only its own sites, whatever the address looks like" {
+    let sites = ["shop.example", "accounts.google.com"]
+    assert may_open("https://shop.example/cart?x=1", sites)
+    assert may_open("http://www.shop.example:8080/", sites)
+    assert !may_open("https://evil.example/shop.example", sites)
+    assert !may_open("https://shop.example.evil.org/", sites)
+    assert !may_open("https://google.com/", sites)
+    assert host_of("HTTPS://Shop.Example:443/a#b") == "shop.example"
+}
+
+test "no address outside a project's sites ever gets through" {
+    verify.property(seed: 3, trials: 500) { mut t =>
+        let site: str = "s${t.pick(50u64)}.example"
+        let other: str = "o${t.pick(50u64)}"
+        let shapes = ["https://$other.example/", "https://$other.org/$site", "https://$site.$other.org/", "http://$other$site/", "https://$other.example:443/?u=https://$site/"]
+        let sites = [site.clone()]
+        !may_open(shapes[t.pick(5u64)], sites) && may_open("https://$site/$other", sites) && may_open("https://$other.$site/", sites)
+    }
+}
+
+test "a press is left to a person when its name holds one of the project's words, in any capitals" {
+    let ask = ["pay", "delete"]
+    assert needs_person("button \"Pay now\"", ask)
+    assert needs_person("link \"DELETE account\"", ask)
+    assert !needs_person("button \"Save\"", ask)
+}
+
+test "the folder above and a folder's name" {
+    assert up("/a/b/c") == "/a/b"
+    assert up("/a") == "/"
+    assert up("/") == ""
+    assert name_of("/a/b/my-flow") == "my-flow"
+    assert name_of("/top") == "top"
+}
+
+test "peek opens web pages only: a script, a file or a data address is not a place" {
+    assert address("javascript:alert(1)//://localhost/") == ""
+    assert address("data:text/html,<!--://localhost/-->x") == ""
+    assert address("file://localhost/etc/hosts") == ""
+    assert address("about:blank") == "about:blank"
+    let sites = ["localhost"]
+    assert !may_open("javascript:void(0)//://localhost/", sites)
+    assert !may_open("file://localhost/etc/hosts", sites)
+    assert !may_open("http://localhost:x@127.0.0.1/", sites)
+    assert may_open("http://user@localhost:8080/a", sites)
+}
+
+test "a rules file with a line it does not understand is a mistake, not a project without limits" {
+    assert parse_rules("profile: a\nsite: localhost\n").bad == "site: localhost"
+    assert parse_rules("profile: a\nask-before: delete\n").bad == "ask-before: delete"
+    assert parse_rules("profile: a\njust words\n").bad == "just words"
+    assert parse_rules("profile: a\n\n# fine\nsites: x.example\nstrict: yes\n").bad == ""
+}
+
+test "once a project has a limit, scripts are off until it says otherwise" {
+    assert limited(parse_rules("profile: a\nsites: x.example\n"))
+    assert limited(parse_rules("profile: a\nask before: pay\n"))
+    assert !limited(parse_rules("profile: a\n"))
+}
+
+test "the log says what peek did, never what was typed and never a line the page wrote" {
+    assert !logged("fill", "3 hunter2-secret", "ok: filled password \"Password\" with 14 characters\n~ 3 x = hunter2-secret", "").contains("hunter2")
+    assert !logged("type", "my secret words", "ok: typed 15 characters", "").contains("secret")
+    assert !logged("text", "", "Cookie: sid=S3CR3T", "").contains("S3CR3T")
+    assert !logged("cookie", "a.example sid S3CR3T", "ok", "").contains("S3CR3T")
+    assert !logged("click", "1", "ok: pressed button \"Show\"\n> cookie echo: sess=S3CR3T", "").contains("S3CR3T")
+    assert !logged("tpye", "oops-secret", "error: no such command", "").contains("oops")
+    let line = logged("click", "9", "ok: pressed button \"Save\"\nnew page: Done | https://x.example/done | 3 to press\n> saved", "downloaded: /p/a.csv")
+    assert line.contains("pressed button \"Save\" | new page: Done") && line.contains("1 lines of change") && line.contains("[downloaded: /p/a.csv]")
+    assert logged("text", "", "page words", "stopped: the page tried to go to evil.example").contains("stopped")
+    assert bare_name("text \"Name\" = my-secret-note") == "text \"Name\""
+}
+
+test "yes and no are the only answers to js and strict" {
+    assert parse_rules("profile: a\nstrict: yess\n").bad == "strict: yess"
+    assert parse_rules("profile: a\njs: maybe\n").bad == "js: maybe"
+    assert parse_rules("profile: a\nstrict: yes\njs: no\n").bad == ""
+}
+
+test "a step can only be stricter than its project" {
+    let project = parse_rules("profile: shop\nsites: shop.example, pay.example\nask before: pay\njs: yes\n")
+    let step = narrowed(project, parse_rules("sites: shop.example, evil.example\nask before: delete\n"))
+    assert step.sites.len() == 1 && step.sites[0] == "shop.example"
+    assert step.ask.len() == 2 && needs_person("Pay now", step.ask) && needs_person("Delete", step.ask)
+    assert !step.js
+    assert !may_open("https://evil.example/", narrowed(project, parse_rules("sites: evil.example\n")).sites)
+    assert narrowed(project, parse_rules("")).sites.len() == 2
+    assert narrowed(project, parse_rules("sitse: x\n")).bad == "sitse: x"
+}
+
+test "no step ever opens a site its project does not" {
+    verify.property(seed: 4, trials: 500) { mut t =>
+        let project = parse_rules("profile: p\nsites: s${t.pick(6u64)}.example, s${t.pick(6u64)}.example\n")
+        let step = narrowed(project, parse_rules("sites: s${t.pick(6u64)}.example, o${t.pick(6u64)}.org\n"))
+        let where: str = "https://s${t.pick(6u64)}.example/"
+        let elsewhere: str = "https://o${t.pick(6u64)}.org/"
+        !may_open(elsewhere, step.sites) && (!may_open(where, step.sites) || may_open(where, project.sites))
+    }
+}
+
+test "a project's browser hands over only files from inside the project" {
+    assert inside("/p/flow/01-step/a.txt", "/p/flow")
+    assert !inside("/p/flow-other/a.txt", "/p/flow")
+    assert !inside("/p/flow/../secret", "/p/flow")
+    assert !inside("/Users/x/.ssh/id_rsa", "/p/flow")
+}
+
+test "a thing with no name cannot be checked, and is told apart from one that has a name" {
+    assert nameless("button \"\"")
+    assert !nameless("button \"Pay\"")
+}
+
+test "a page's own message is noted in the log without its words" {
+    let line = logged("click", "6", "ok: pressed button \"Save\"", "the page said, in its own words: \"ALERTSECRET-77\"\ndownloaded: /p/a.csv")
+    assert !line.contains("ALERTSECRET") && line.contains("the page said") && line.contains("downloaded: /p/a.csv")
+    assert !logged("click", "7", "ok", "the page asked to confirm and was told no, this one is for a person: Really delete SECRETPLAN?").contains("SECRETPLAN")
+}
+
+test "a limit written twice or left empty is a mistake" {
+    assert parse_rules("profile: a\nsites:\n").bad == "sites:"
+    assert parse_rules("profile: a\nsites: a.example\nsites: b.example\n").bad == "sites: b.example"
+    assert parse_rules("profile: a\nask before: pay\nask before: delete\n").bad == "ask before: delete"
+}
+
+test "the log does not say something changed when nothing did" {
+    assert !logged("click", "2", "ok: pressed text \"after\"\nnothing on the page changed", "").contains("lines of change")
+}

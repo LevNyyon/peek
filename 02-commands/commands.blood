@@ -1,0 +1,635 @@
+/// Every command an agent can give, and what it does with the engine. The engine (01-engine, 03-logins)
+/// only obeys: what is allowed and what a word means is decided here and in rules.blood.
+namespace peek
+
+extern service Web {
+    fn start() -> i32 = "pk_start"
+    fn next(mut out: [u8]) -> i64 = "pk_next"
+    fn reply(text: [u8]) = "pk_reply"
+    fn stop() = "pk_stop"
+    fn ask(line: [u8], mut out: [u8]) -> i64 = "pk_ask"
+    fn notes(mut out: [u8]) -> i64 = "pk_notes"
+    fn where_now(mut out: [u8]) -> i64 = "pk_where"
+    fn nap(ms: u32) = "pk_nap"
+    fn settle(ms: u32) = "pk_settle"
+    fn profile(name: [u8]) = "pk_profile"
+    fn allow(sites: [u8]) = "pk_allow"
+    fn careful(on: i32) = "pk_careful"
+    fn downloads(dir: [u8]) = "pk_downloads"
+    fn shown() -> i32 = "pk_shown"
+    fn loading() -> i32 = "pk_loading"
+    fn log(file: [u8], line: [u8]) = "pk_log"
+    fn open(url: [u8]) -> i32 = "pk_open"
+    fn eval(js: [u8], mut out: [u8]) -> i64 = "pk_eval"
+    fn eval_page(js: [u8], mut out: [u8]) -> i64 = "pk_eval_page"
+    fn cwd(mut out: [u8]) -> i64 = "pk_cwd"
+    fn strict(sites: [u8]) = "pk_strict"
+    fn real(file: [u8], mut out: [u8]) -> i64 = "pk_real"
+    fn nav(how: i32) = "pk_nav"
+    fn mouse(x: f64, y: f64, kind: i32) = "pk_mouse"
+    fn type_text(t: [u8]) = "pk_type"
+    fn key(code: u32, ch: u32, mods: u32) = "pk_key"
+    fn upload(file: [u8]) = "pk_upload"
+    fn shot(file: [u8]) -> i32 = "pk_shot"
+    fn size(w: u32, h: u32) = "pk_size"
+    fn console(mut out: [u8]) -> i64 = "pk_console"
+    fn tabs(mut out: [u8]) -> i64 = "pk_tabs"
+    fn tab(i: u32) -> i32 = "pk_tab"
+    fn new_tab() = "pk_new"
+    fn close(i: u32) -> i32 = "pk_close"
+    fn show(on: i32) = "pk_show"
+    fn cookies(mut out: [u8]) -> i64 = "pk_cookies"
+    fn cookie(domain: [u8], name: [u8], value: [u8]) -> i32 = "pk_cookie"
+    fn forget(host: [u8]) -> i32 = "pk_forget"
+    fn chrome_hosts(db: [u8], mut out: [u8]) -> i64 = "pk_chrome_hosts"
+    fn chrome_copy(db: [u8], service: [u8], account: [u8], host: [u8]) -> i32 = "pk_chrome_copy"
+}
+
+const NONE: u64 = 18446744073709551615
+const PERSON: str = "error: left to a person"
+
+/// The refusal for a press the project keeps for a person. It names the thing, so the log and the waiting list can.
+fn person(name: str) -> str { "$PERSON: $name. This project does not let an agent press it. peek show puts the window in front of the person to press it themselves" }
+
+fn buf() -> Vec<u8> { Vec.filled(524288, 0) }
+
+fn took(b: Vec<u8>, n: i64) -> str {
+    if n <= 0 { return "" }
+    std.text.from_utf8(b.slice(0, n.to_u64())) catch { std.Malformed { .. } => "error: the answer was not text" }
+}
+
+/// Peek's own reading of the page, out of the page's reach.
+fn js(code: str) -> str needs { Web } {
+    let out = buf()
+    let n = Web.eval(code, mut out)
+    took(out, n)
+}
+
+/// The agent's own script, run in the page.
+fn js_page(code: str) -> str needs { Web } {
+    let out = buf()
+    let n = Web.eval_page(code, mut out)
+    took(out, n)
+}
+
+/// "ok", and under it what the action changed on the page.
+fn done(did: str) -> str needs { Web } {
+    let head: str = if did.is_empty() { "ok" } else { "ok: $did" }
+    let what = js(peek.rules.changed_js())
+    if what != peek.rules.SAME { return "$head\n$what" }
+    // Some pages answer a press a moment later, or only then start to leave: look once more before saying nothing happened.
+    Web.settle(250)
+    let later = js(peek.rules.changed_js())
+    "$head\n$later"
+}
+
+/// After going somewhere on purpose the answer is the page it landed on, even one that was read before.
+fn arrived() -> str needs { Web } {
+    Web.settle(150)
+    let _ = js("window.__pkprev=undefined")
+    done("")
+}
+
+fn open(rest: str, r: peek.rules.Rules) -> str needs { Web } {
+    if rest.is_empty() { return "error: open <address>" }
+    let address = peek.rules.address(rest)
+    if address.is_empty() { return "error: peek opens web pages only: an address that starts with http:// or https://" }
+    if !peek.rules.may_open(address, r.sites) { return "error: this project's browser may only open ${std.text.join(r.sites, ", ")}" }
+    match Web.open(address) {
+        0 => done("")
+        1 => "error: that is not an address"
+        2 => "error: the page did not come up in 30 seconds"
+        _ => "error: the page could not be opened"
+    }
+}
+
+/// What a press did: the name of the thing, or why it was not made. Kept apart so a page's own words can never read as an error.
+struct Pressed {
+    err: str
+    name: str
+}
+
+fn refused(why: str) -> Pressed { Pressed { err: why.clone(), name: "" } }
+
+/// `what` is a number from see, or an x and a y. kind: 0 moves the mouse there, 1 presses.
+fn press(what: str, kind: i32, r: peek.rules.Rules) -> Pressed needs { Web } {
+    let w = what.split(" ")
+    let x: f64 = -1.0
+    let y: f64 = -1.0
+    let name: str = ""
+    if w.len() == 2 {
+        if kind == 1 && !r.ask.is_empty() { return refused(person("the point $what: a press by position cannot be checked against this project's words")) }
+        x = std.num.parse_f64(w[0]) ?? -1.0
+        y = std.num.parse_f64(w[1]) ?? -1.0
+        if x < 0.0 || y < 0.0 { return refused("error: give a number from see, or an x and a y") }
+        name = js(peek.rules.at_js(x, y))
+        if name.is_empty() { name = "the point $what" }
+        if kind == 1 && name.starts_with("select ") { return refused("error: that point is on a dropdown. Pick from it with: select <number> <choice>") }
+    } else {
+        let n: u64 = std.num.parse_u64(what) ?? NONE
+        if n == NONE { return refused("error: give a number from see, or an x and a y") }
+        let spot = js(peek.rules.point_js(n)).split("\n")
+        let xy = spot[0].split(" ")
+        if xy.len() != 2 || spot.len() < 2 { return refused("error: nothing has number $n now, run see again") }
+        x = std.num.parse_f64(xy[0]) ?? 0.0
+        y = std.num.parse_f64(xy[1]) ?? 0.0
+        name = peek.rules.bare_name(spot[1])
+        // A real press on a dropdown opens the Mac's own menu, which nothing here can reach: it is picked with select.
+        if kind == 1 && name.starts_with("select ") { return refused("error: $name is a dropdown. Pick from it with: select $n <choice>") }
+        if kind == 1 && !r.ask.is_empty() {
+            if name.starts_with("frame ") { return refused(person("$name: what is inside another site's frame cannot be checked against this project's words")) }
+            // Checked against everything the thing could be called: what it shows, its hidden label, its tip, where a link goes.
+            if spot.len() > 3 && peek.rules.needs_person(spot[3], r.ask) { return refused(person(name)) }
+        }
+        // Something else may lie on top of the thing that was named, and it is what would get the press.
+        let over: str = if spot.len() > 2 { peek.rules.bare_name(spot[2]) } else { "" }
+        if kind == 1 && !over.is_empty() {
+            if !r.ask.is_empty() { return refused(person("$name, which is covered by $over: the press would land on that instead")) }
+            name = "$name, but $over lies on top of it and took the press"
+        }
+    }
+    if kind == 1 && !r.ask.is_empty() {
+        if peek.rules.nameless(name) { return refused(person("$name, which has no name to check")) }
+        if peek.rules.needs_person(name, r.ask) { return refused(person(name)) }
+    }
+    Web.mouse(x, y, kind)
+    Pressed { err: "", name: name }
+}
+
+fn fill(rest: str, r: peek.rules.Rules) -> str needs { Web } {
+    let c = peek.rules.split(rest)
+    let p = press(c.verb, 1, r)
+    if !p.err.is_empty() { return p.err }
+    let _ = js(peek.rules.SELECT_ALL)
+    if c.rest.is_empty() { Web.key(51, 127, 0) } else { Web.type_text(c.rest) }
+    done("filled ${p.name} with ${c.rest.len()} characters")
+}
+
+fn key(rest: str, r: peek.rules.Rules) -> str needs { Web } {
+    let .Some(k) = peek.rules.key_of(rest) else { return "error: no such key. Try Enter, Tab, Escape, ArrowDown, Backspace, cmd+a" }
+    let focus = js(peek.rules.enter_js()).split("\n")
+    if focus[0].starts_with("select ") && k.code != 48 && k.code != 53 { return "error: the cursor is on a dropdown, and keys would open the Mac's own menu. Pick from it with: select <number> <choice>" }
+    if !r.ask.is_empty() {
+        // A shortcut with ctrl or alt can be a page's own key for any of its buttons, and cannot be checked.
+        if (k.mods & 786432) != 0 { return person("the shortcut $rest: a page can tie any button to it") }
+        if k.code == 36 || k.code == 49 {
+            let target: str = focus[0].clone()
+            let parts = target.replace(" ; __UNNAMED__", "").split(" ; ")
+            let named: str = peek.rules.bare_name(parts[0])
+            let sends: str = if parts.len() > 1 { peek.rules.bare_name(parts[parts.len() - 1]) } else { named.clone() }
+            if target.contains("__UNNAMED__") { return person("$rest in $named: it sends something that has no button to check. Press the page's own button instead") }
+            if peek.rules.needs_person(if focus.len() > 1 { focus[1].clone() } else { target.clone() }, r.ask) { return person("$rest in $named, which here presses $sends") }
+        }
+    }
+    Web.key(k.code, k.ch, k.mods)
+    done("key $rest")
+}
+
+fn select(rest: str, r: peek.rules.Rules) -> str needs { Web } {
+    let c = peek.rules.split(rest)
+    let n: u64 = std.num.parse_u64(c.verb) ?? NONE
+    if n == NONE || c.rest.is_empty() { return "error: select <number> <choice>" }
+    // First find which choice the words mean, then check it, and only then pick it.
+    let meant = js(peek.rules.select_js(n, c.rest, true))
+    if meant.starts_with("error") { return meant }
+    if peek.rules.needs_person(meant, r.ask) { return person("the choice ${meant[4..meant.len()]}") }
+    let picked = js(peek.rules.select_js(n, c.rest, false))
+    let what = js(peek.rules.changed_js())
+    "$picked\n$what"
+}
+
+fn upload(rest: str, r: peek.rules.Rules) -> str needs { Web } {
+    let c = peek.rules.split(rest)
+    let out = buf()
+    let file = took(out, Web.real(c.rest, mut out))
+    if file.is_empty() { return "error: no such file: ${c.rest}" }
+    if !r.top.is_empty() && !peek.rules.inside(file, r.top) { return "error: this project's browser hands a page only files from inside the project (${r.top})" }
+    Web.upload(file)
+    let p = press(c.verb, 1, r)
+    Web.nap(150)
+    Web.upload("")
+    if !p.err.is_empty() { return p.err }
+    done("gave $file to ${p.name}")
+}
+
+/// Waits for words on the page: 15 seconds, or 10 minutes while the window is in front of a person.
+fn wait(rest: str) -> str needs { Web } {
+    let secs: u64 = std.num.parse_u64(rest) ?? NONE
+    if secs != NONE {
+        Web.nap(std.num.min(secs, 60u64).to_u32() * 1000)
+        return done("")
+    }
+    if rest.is_empty() { return "error: wait <text | seconds | downloads>" }
+    if rest == "downloads" || rest == "download" {
+        loop (i: u64 = 0) {
+            if Web.loading() == 0 { return "ok: no download is on its way" }
+            if i >= 2400 { break }
+            Web.nap(250)
+            continue(i + 1)
+        }
+        return "error: a download is still on its way after 10 minutes"
+    }
+    let check = peek.rules.shows_js(rest)
+    let tries: u64 = if Web.shown() == 1 { 2400 } else { 60 }
+    loop (i: u64 = 0) {
+        if js(check) == "true" { return done("") }
+        if i >= tries { break }
+        Web.nap(250)
+        continue(i + 1)
+    }
+    if tries > 60 { "error: the page did not show that in 10 minutes" } else { "error: the page did not show that in 15 seconds. While the window is in front of a person (peek show) a wait lasts 10 minutes" }
+}
+
+/// The step's check: are these words on the page right now? PASS or FAIL, and the program's exit says the same.
+fn check(rest: str) -> str needs { Web } {
+    if rest.is_empty() { return "error: check <words the page must show>" }
+    if js(peek.rules.shows_js(rest)) == "true" { "PASS: the page shows \"$rest\"" } else { "FAIL: the page does not show \"$rest\"" }
+}
+
+/// `shot [file]` is what the window shows. `shot full [file]` is the whole page, top to bottom.
+fn shot(rest: str) -> str needs { Web, std.sys.Env } {
+    let c = peek.rules.split(rest)
+    let full = c.verb == "full" && (c.rest.is_empty() || c.rest.starts_with("/"))
+    let named: str = if full { c.rest.clone() } else { rest.clone() }
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    let file: str = if named.is_empty() { "$home/.peek/shot.png" } else { named }
+    if !full { return if Web.shot(file) == 0 { file } else { "error: could not take the picture" } }
+    let was = js("innerWidth+' '+innerHeight+' '+Math.min(document.documentElement.scrollHeight,12000)").split(" ")
+    if was.len() != 3 { return "error: could not take the picture" }
+    let w: u32 = (std.num.parse_u64(was[0]) ?? 1280u64).to_u32()
+    Web.size(w, (std.num.parse_u64(was[2]) ?? 856u64).to_u32())
+    let took_it = Web.shot(file) == 0
+    Web.size(w, (std.num.parse_u64(was[1]) ?? 856u64).to_u32())
+    if took_it { file } else { "error: could not take the picture" }
+}
+
+fn lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in text.split("\n") { if !l.trim().is_empty() { out.push(l.clone()) } }
+    out
+}
+
+fn cookies(site: str) -> str needs { Web } {
+    let out = buf()
+    let n = Web.cookies(mut out)
+    let kept: Vec<str> = []
+    for l in lines(took(out, n)) {
+        let p = l.split("\t")
+        if p.len() == 2 && (site.is_empty() || peek.rules.belongs(p[0], site)) { kept.push("${p[0]}  ${p[1]}") }
+    }
+    if kept.is_empty() { "no cookies" } else { std.text.join(kept, "\n") }
+}
+
+fn forget(site: str) -> str needs { Web } {
+    if site.is_empty() { return "error: forget <site>" }
+    let out = buf()
+    let n = Web.cookies(mut out)
+    let hosts: std.Set<str> = Set.new()
+    for l in lines(took(out, n)) {
+        let p = l.split("\t")
+        if p.len() == 2 && peek.rules.belongs(p[0], site) { let _ = hosts.insert(p[0].clone()) }
+    }
+    let gone: i32 = 0
+    for h in hosts.items_view() { gone += Web.forget(h) }
+    "ok: forgot $gone cookies of $site"
+}
+
+/// Copies one site's login from another browser. Only hosts that belong to the site are asked for.
+fn import(rest: str, r: peek.rules.Rules) -> str needs { Web, std.sys.Env } {
+    let w = rest.split(" ")
+    if w.len() < 2 { return "error: import <chrome|arc|brave|edge> <site> [profile folder]" }
+    let .Some(b) = peek.rules.browser(w[0]) else { return "error: no such browser. It knows chrome, arc, brave and edge" }
+    let site: str = w[1].clone()
+    if !peek.rules.may_open(site, r.sites) { return "error: $site is not one of this project's sites" }
+    let profile: str = if w.len() > 2 { std.text.join(w.slice(2, w.len()), " ") } else { "Default" }
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    let root: str = std.sys.Env.var("PEEK_BROWSERS_DIR") ?? "$home/Library/Application Support"
+    let db: str = "$root/${b.dir}/$profile/Cookies"
+    let out = buf()
+    let n = Web.chrome_hosts(db, mut out)
+    if n < 0 { return "error: found no cookies at $db" }
+    let copied: i32 = 0
+    let sites: u64 = 0
+    for h in lines(took(out, n)) {
+        if !peek.rules.belongs(h, site) { continue }
+        let got = Web.chrome_copy(db, b.service, b.account, h)
+        if got == -2 { return "error: macOS did not hand over the key. A person has to press Allow in the keychain window, then run this again" }
+        if got == -3 { return "error: the key did not open these cookies" }
+        if got > 0 {
+            copied += got
+            sites += 1
+        }
+    }
+    if copied == 0 { return "error: ${w[0]} holds no cookies for $site" }
+    "ok: copied $copied cookies of $site ($sites hosts). Open the site to see whether it takes the login"
+}
+
+fn front_tab(list: str) -> u32 {
+    for l in lines(list) { if l.contains(" (in front) ") { return tab_number(peek.rules.split(l).verb) } }
+    0
+}
+
+fn tab_number(rest: str) -> u32 { (std.num.parse_u64(rest) ?? 99999u64).to_u32() }
+
+fn act(line: str, r: peek.rules.Rules) -> str needs { Web, std.sys.Env, std.sys.Fs } {
+    let c = peek.rules.split(line)
+    let rest: str = c.rest.clone()
+    match c.verb {
+        "open" | "goto" => open(rest, r)
+        "see" | "find" => js(peek.rules.see_js(rest))
+        "text" | "read" => js(peek.rules.text_js(rest))
+        "click" => {
+            let p = press(rest, 1, r)
+            if p.err.is_empty() { done("pressed ${p.name}") } else { p.err }
+        }
+        "hover" => {
+            let p = press(rest, 0, r)
+            if p.err.is_empty() { done("over ${p.name}") } else { p.err }
+        }
+        "fill" => fill(rest, r)
+        "type" => {
+            Web.type_text(rest)
+            done("typed ${rest.len()} characters")
+        }
+        "key" | "press" => key(rest, r)
+        "select" => select(rest, r)
+        "upload" => upload(rest, r)
+        "scroll" => {
+            let .Some(code) = peek.rules.scroll_js(rest) else { return "error: scroll down, up, top or bottom" }
+            let _ = js(code)
+            done("")
+        }
+        "wait" => wait(rest)
+        "check" => check(rest)
+        "waiting" => {
+            let list: str = if r.top.is_empty() { "" } else { std.sys.Fs.read_text("${r.top}/WAITING.md") ?? "" }
+            if list.trim().is_empty() { "nothing is waiting for a person" } else { list.trim().clone() }
+        }
+        "shot" | "screenshot" => shot(rest)
+        "js" => {
+            // A script can press anything, so where some presses are left to a person it is off unless the project says otherwise.
+            if peek.rules.limited(r) && !r.js { return "error: js is off in this project, because a script can get around its limits. `js: yes` in peek.rules turns it on" }
+            js_page(rest)
+        }
+        "back" => {
+            Web.nav(0)
+            arrived()
+        }
+        "forward" => {
+            Web.nav(1)
+            arrived()
+        }
+        "reload" => {
+            Web.nav(2)
+            arrived()
+        }
+        "tabs" => {
+            let out = buf()
+            let n = Web.tabs(mut out)
+            took(out, n).trim().clone()
+        }
+        "tab" => if Web.tab(tab_number(rest)) == 0 { arrived() } else { "error: no such tab, see tabs" }
+        "new" => {
+            if !rest.is_empty() && !peek.rules.may_open(peek.rules.address(rest), r.sites) { return open(rest, r) }
+            Web.new_tab()
+            if rest.is_empty() { "ok" } else { open(rest, r) }
+        }
+        "close" => {
+            let out = buf()
+            let n = Web.tabs(mut out)
+            let which: u32 = if rest.is_empty() { front_tab(took(out, n)) } else { tab_number(rest) }
+            if Web.close(which) == 0 { "ok" } else { "error: no such tab, see tabs" }
+        }
+        "console" => {
+            let out = buf()
+            let n = Web.console(mut out)
+            let t = took(out, n)
+            if t.is_empty() { "nothing logged" } else { t }
+        }
+        "net" | "network" => js_page(peek.rules.NET)
+        "size" => {
+            let .Some(s) = peek.rules.size_of(rest) else { return "error: size mobile, tablet, desktop, or a width and a height" }
+            Web.size(s.w, s.h)
+            "ok"
+        }
+        "show" => {
+            Web.show(1)
+            "ok: the window is in front of the person. hide takes it away again"
+        }
+        "hide" => {
+            Web.show(0)
+            "ok"
+        }
+        "cookies" => cookies(rest)
+        "cookie" => {
+            let w = rest.split(" ")
+            if w.len() != 3 { return "error: cookie <site> <name> <value>" }
+            if !peek.rules.may_open(w[0], r.sites) { return "error: ${w[0]} is not one of this project's sites" }
+            if Web.cookie(w[0], w[1], w[2]) == 0 { "ok" } else { "error: could not set that cookie" }
+        }
+        "forget" => forget(rest)
+        "import" => import(rest, r)
+        "status" => {
+            let profile: str = profile_name()
+            let out = buf()
+            let n = Web.where_now(mut out)
+            let limits: str = if r.sites.is_empty() { "any site" } else { "only ${std.text.join(r.sites, ", ")}" }
+            let kept: str = if r.ask.is_empty() { "no press is kept for a person" } else { "presses named ${std.text.join(r.ask, ", ")} are for a person" }
+            let scripts: str = if peek.rules.limited(r) && !r.js { "js off" } else { "js on" }
+            let sealed: str = if r.strict { ", strict" } else { "" }
+            "ok: peek 0.5.1, profile $profile, ${took(out, n)}, $limits$sealed, $kept, $scripts"
+        }
+        "quit" => "ok: closed"
+        "help" => peek.rules.HELP
+        _ => "error: no such command. peek help lists them"
+    }
+}
+
+fn profile_name() -> str needs { std.sys.Env } {
+    let p: str = (std.sys.Env.var("PEEK_PROFILE") ?? "").trim().clone()
+    if p.is_empty() { "main" } else { p }
+}
+
+/// A browser belongs to the first project that used it. Its logins can then only be reached from under that project's
+/// peek.rules, so another folder cannot borrow them by mistake or because a page said so. `rules` is that file's path,
+/// or "-" for none. A project that was moved or renamed takes its browser along: the old file is gone, so nobody else has it.
+fn owned_by(rules: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    let file = "$home/.peek/${profile_name()}.owner"
+    let owner: str = (std.sys.Fs.read_text(file) ?? "").trim().clone()
+    let gone: bool = owner != "-" && !owner.is_empty() && !(std.sys.Fs.exists(owner) ?? false)
+    if owner.is_empty() || (gone && rules != "-") {
+        std.sys.write_text(file, rules)?
+        return rules.clone()
+    }
+    owner
+}
+
+fn reading(verb: str) -> bool {
+    match verb {
+        "see" | "find" | "text" | "read" | "console" | "net" | "network" | "cookies" | "tabs" | "help" | "waiting" => true
+        _ => false
+    }
+}
+
+/// The browser itself: takes one command at a time until it is told to quit or nobody has asked for half an hour.
+/// A command arrives as three lines: the project's peek.rules (or "-"), the folder the agent stands in, the command.
+/// The answer's first line is "!" when the command failed and "=" when it did not, so a page's own words never decide that.
+fn serve() -> u8 needs { Web, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let started = Web.start()
+    if started == 1 { return 0 }
+    if started != 0 { return 2 }
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    let profile: str = profile_name()
+    let inbox: Vec<u8> = Vec.filled(1048576, 0)
+    loop {
+        let n = Web.next(mut inbox)
+        if n < 0 {
+            Web.stop()
+            return 0
+        }
+        let parts = took(inbox, n).split("\n")
+        if parts.len() < 3 {
+            Web.reply("!\nerror: not a peek command")
+            continue
+        }
+        let rules: str = parts[0].clone()
+        let cwd: str = parts[1].clone()
+        let line: str = std.text.join(parts.slice(2, parts.len()), "\n")
+        let c = peek.rules.split(line)
+        let owner = owned_by(rules)?
+        let project = peek.rules.parse_rules(if rules == "-" { "" } else { std.sys.Fs.read_text(rules) ?? "" })
+        if rules != "-" { project.top = peek.rules.up(rules) }
+        // A step can be stricter than its project, through a peek.step in its own folder. It can never be looser.
+        // Read from the folder the agent stands in and every folder above it up to the project's top, so stepping
+        // into a subfolder of a step never sheds the step's limits.
+        let r = project
+        if rules != "-" && peek.rules.inside(cwd, r.top) {
+            let dir: str = cwd.clone()
+            loop (i: u64 = 0) {
+                if i > 60 || dir == r.top || dir.len() <= r.top.len() { break }
+                let step_file = "$dir/peek.step"
+                if std.sys.Fs.exists(step_file) ?? false { r = peek.rules.narrowed(r, peek.rules.parse_rules(std.sys.Fs.read_text(step_file) ?? "")) }
+                dir = peek.rules.up(dir)
+                continue(i + 1)
+            }
+        }
+        let outside: bool = rules != "-" && !peek.rules.inside(cwd, r.top)
+        if owner == rules && r.bad.is_empty() && !outside {
+            // Only the project that owns this browser sets its limits: a refused caller changes nothing.
+            Web.allow(std.text.join(r.sites, "\n"))
+            Web.strict(if r.strict { std.text.join(r.sites, "\n") } else { "" })
+            Web.careful(if peek.rules.limited(r) { 1 } else { 0 })
+            Web.downloads(if rules == "-" { "" } else { cwd.clone() })
+        }
+        let answer: str = if outside {
+            "error: that folder is not inside the project of $rules"
+        } else if owner != rules && owner == "-" {
+            "error: the browser `$profile` is the one without a project. Give this project its own: another `profile:` in $rules"
+        } else if owner != rules {
+            "error: the browser `$profile` belongs to the project at $owner. Run peek from inside it"
+        } else if !r.bad.is_empty() && c.verb != "quit" {
+            "error: the rules of this project have a line peek does not understand, so nothing runs until it is fixed: ${r.bad}. It knows profile, sites, ask before, js: yes|no and strict: yes|no ($rules, and peek.step in a step's folder)"
+        } else {
+            act(line, r)
+        }
+        let out = buf()
+        let extra = took(out, Web.notes(mut out))
+        let full: str = if extra.is_empty() { answer } else { "$answer\n[$extra]" }
+        let failed: bool = answer.starts_with("FAIL") || (answer.starts_with("error") && !reading(c.verb) && (c.verb != "js" || answer.starts_with("error: ")))
+        Web.log(if rules == "-" || outside { "$home/.peek/$profile.log" } else { "$cwd/peek.log" }, peek.rules.logged(c.verb, c.rest, answer, extra))
+        if answer.starts_with(PERSON) && !r.top.is_empty() {
+            let step: str = if cwd.len() > r.top.len() { cwd[r.top.len() + 1..cwd.len()].clone() } else { "the top folder" }
+            let page = js("location.href")
+            Web.log("${r.top}/WAITING.md", "in $step, on $page: ${answer.split(". This project")[0].replace("$PERSON: ", "")}")
+        }
+        let quit = c.verb == "quit"
+        if quit { Web.stop() }
+        Web.reply("${if failed { "!" } else { "=" }}\n$full")
+        if quit { return 0 }
+    }
+}
+
+/// The nearest peek.rules, looking from `from` up to the top. "" when there is none.
+fn find_rules(from: str) -> str needs { std.sys.Fs } {
+    let dir: str = from.clone()
+    loop (i: u64 = 0) {
+        if i > 60 || dir.is_empty() { break }
+        let file: str = if dir == "/" { "/peek.rules" } else { "$dir/peek.rules" }
+        if std.sys.Fs.exists(file) ?? false { return file }
+        if dir == "/" { break }
+        dir = peek.rules.up(dir)
+        continue(i + 1)
+    }
+    ""
+}
+
+/// A file named without a folder means the folder the agent stands in, not the browser's. Inside a project a
+/// picture with no name lands in that folder too, so the step keeps what it saw.
+fn as_sent(args: [str], cwd: str, ruled: bool) -> str {
+    let parts: Vec<str> = []
+    let full = args.len() > 1 && args[0] == "shot" && args[1] == "full"
+    let file_at: u64 = if full { 2 } else { 1 }
+    for i in 0..args.len() {
+        let a: str = args[i].clone()
+        let is_file = (args[0] == "shot" && i == file_at) || (args[0] == "upload" && i == 2)
+        if is_file && !a.starts_with("/") && !cwd.is_empty() { parts.push("$cwd/$a") } else { parts.push(move a) }
+    }
+    if args[0] == "shot" && args.len() == file_at {
+        if ruled { parts.push(if full { "$cwd/peek-page.png" } else { "$cwd/peek-shot.png" }) } else if full { parts.push("$cwd/peek-page.png") }
+    }
+    std.text.join(parts, " ")
+}
+
+fn init(cwd: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = "$cwd/peek.rules"
+    if std.sys.Fs.exists(file) ?? false { return "error: $file is already there" }
+    let above = find_rules(peek.rules.up(cwd))
+    if !above.is_empty() { return "error: this folder is already inside the project of $above. One project, one rules file" }
+    std.sys.write_text(file, peek.rules.STARTER.replace("__NAME__", peek.rules.name_of(cwd)))?
+    "ok: wrote $file. This folder and everything below it now has its own browser. peek help icm says how a step uses it"
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, Web } {
+        let args = std.os.args()
+        if args.len() == 0 || args[0] == "help" || args[0] == "--help" {
+            let icm = args.len() > 1 && args[1] == "icm"
+            std.sys.Stdio.write_out(if icm { "${peek.rules.HELP_ICM}\n" } else { "${peek.rules.HELP}\n" })?
+            return 0
+        }
+        if args[0] == "serve" { return serve()? }
+        let here = buf()
+        let cwd: str = took(here, Web.cwd(mut here))
+        if args[0] == "init" {
+            let made = init(cwd)?
+            std.sys.Stdio.write_out("$made\n")?
+            return if made.starts_with("error") { 1 } else { 0 }
+        }
+        let rules = find_rules(cwd)
+        if !rules.is_empty() {
+            // A rules file inside another project's folder would be a way out of that project's limits.
+            let outer = find_rules(peek.rules.up(peek.rules.up(rules)))
+            if !outer.is_empty() {
+                std.sys.Stdio.write_out("error: $rules sits inside the project of $outer. One project, one rules file: remove the inner one\n")?
+                return 1
+            }
+            let r = peek.rules.parse_rules(std.sys.Fs.read_text(rules) ?? "")
+            if r.profile.is_empty() {
+                std.sys.Stdio.write_out("error: $rules has no `profile:` line, so this project has no browser of its own. Add one\n")?
+                return 1
+            }
+            Web.profile(r.profile)
+        }
+        let first: str = if rules.is_empty() { "-" } else { rules.clone() }
+        let out = buf()
+        let n = Web.ask("$first\n$cwd\n${as_sent(args, cwd, !rules.is_empty())}", mut out)
+        if n < 2 {
+            std.sys.Stdio.write_out("error: the browser did not start, see ~/.peek/log\n")?
+            return 2
+        }
+        let answer = took(out, n)
+        std.sys.Stdio.write_out("${answer[2..answer.len()]}\n")?
+        if answer.starts_with("!") { 1 } else { 0 }
+    }
+}
