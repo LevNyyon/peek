@@ -248,6 +248,9 @@ void pk_show(int32_t on) {
 }
 - (void)focusBar:(id)s { [win makeFirstResponder:bar]; }
 - (void)hideNow:(id)s { pk_show(0); }
+// The Edit menu. macOS hands a menu's action to the window a person is typing in, and the window out of sight is never
+// that one: so each item comes here and is passed to whatever has the cursor in Peek's own window, seen or not.
+- (void)pass:(NSMenuItem *)i { [win.firstResponder tryToPerform:NSSelectorFromString(i.representedObject) with:i]; }
 @end
 
 static void menus(void) {
@@ -260,11 +263,10 @@ static void menus(void) {
   [app addItemWithTitle:@"Reload" action:@selector(reload:) keyEquivalent:@"r"];
   [m addItemWithTitle:@"" action:nil keyEquivalent:@""].submenu = app;
   NSMenu *e = [[NSMenu alloc] initWithTitle:@"Edit"];
-  [e addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
-  [e addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
-  [e addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
-  [e addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
-  [e addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+  for (NSArray<NSString *> *it in @[@[@"Undo", @"undo:", @"z"], @[@"Redo", @"redo:", @"z"], @[@"Cut", @"cut:", @"x"], @[@"Copy", @"copy:", @"c"], @[@"Paste", @"paste:", @"v"], @[@"Select All", @"selectAll:", @"a"]]) {
+    NSMenuItem *i = [e addItemWithTitle:it[0] action:@selector(pass:) keyEquivalent:it[2]]; i.target = hub; i.representedObject = it[1];
+    if ([it[1] isEqualToString:@"redo:"]) i.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+  }
   [m addItemWithTitle:@"Edit" action:nil keyEquivalent:@""].submenu = e;
   NSApp.mainMenu = m;
 }
@@ -312,6 +314,9 @@ int32_t pk_start(void) {
   base.websiteDataStore = [WKWebsiteDataStore dataStoreForIdentifier:[[NSUUID alloc] initWithUUIDBytes:d]];   // logins stay, per profile
   base.applicationNameForUserAgent = @"Version/26.0 Safari/605.1.15";
   base.preferences.javaScriptCanOpenWindowsAutomatically = YES;
+  // WebKit would take Backspace, pressed with the cursor in no field, as "go back a page": a key never leaves the page.
+  SEL bk = NSSelectorFromString(@"_setBackspaceKeyNavigationEnabled:");
+  if ([base.preferences respondsToSelector:bk]) ((void (*)(id, SEL, BOOL))[base.preferences methodForSelector:bk])(base.preferences, bk, NO);
   [base.userContentController addUserScript:[[WKUserScript alloc] initWithSource:SPY injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
   [base.userContentController addScriptMessageHandler:hub name:@"pk"];
   add_tab(base); front(0); pk_show(0);
@@ -456,7 +461,8 @@ void pk_key(uint32_t code, uint32_t ch, uint32_t mods) {
   [win makeFirstResponder:T.web];
   for (int up = 0; up < 2; up++) {
     NSEvent *e = [NSEvent keyEventWithType:up ? NSEventTypeKeyUp : NSEventTypeKeyDown location:NSZeroPoint modifierFlags:mods timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:win.windowNumber context:nil characters:s charactersIgnoringModifiers:s isARepeat:NO keyCode:(unsigned short)code];
-    if (up) [T.web keyUp:e]; else if (!((mods & NSEventModifierFlagCommand) && [NSApp.mainMenu performKeyEquivalent:e])) [T.web keyDown:e];
+    // The page gets the key first, as in any browser. One it leaves alone WebKit hands back, and a shortcut then reaches the menus.
+    if (up) [T.web keyUp:e]; else [T.web keyDown:e];
   }
   settle();
 }

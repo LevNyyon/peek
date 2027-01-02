@@ -36,6 +36,7 @@ const appSrv = http.createServer((q, r) => {
     <form id=f onsubmit="event.preventDefault();o.textContent='form sent'"><input id=q placeholder="Search box"></form><button form=f>Delete everything</button>
     <input id=lone placeholder="Lone box" onkeydown="if(event.key=='Enter')o.textContent='lone sent'"><button accesskey=d onclick="o.textContent='accesskey pressed'">Delete by key</button>
     <select id=pl onchange="o.textContent='plan '+this.value"><option>Keep<option>Delete all data</select><button onclick="o.textContent='cookie echo: '+document.cookie">Show it</button><a href="/plantfile">Get file</a><button aria-label="Continue" onclick="o.textContent='aria pressed'">Delete my account</button><a href="/whoami?delete=1">Onward</a><form action="/x-delete-account"><button>OK</button></form><p id=o></p><img src="http://127.0.0.1.x:y@localhost:${new URL(idp).port}/pix">`)
+  if (u.pathname == '/edit') return r.end(`<title>Edit</title><h1>an editor</h1><div id=ed contenteditable>one two</div><div id=own contenteditable onkeydown="if(event.metaKey&&event.key=='a'){event.preventDefault();o.textContent+='the page took cmd+a. '}">mine</div><p id=o></p><script>for(const k of['copy','cut','paste'])ed.addEventListener(k,e=>{e.preventDefault();o.textContent+=k+' reached the page. '})</script>`)
   if (u.pathname == '/whoami') return r.end('cookies: ' + (q.headers.cookie || 'none'))
   if (u.pathname == '/report.csv') { r.setHeader('content-type', 'text/csv'); r.setHeader('content-disposition', 'attachment; filename="peek-proof-report.csv"'); return r.end('a,b\n1,2\n') }
   if (u.pathname == '/form') return r.end(`<title>Form</title><form onsubmit="event.preventDefault();out.textContent='sent '+n.value+' / '+plan.value+' / '+(news.checked?'news':'no news')+' / trusted '+window.t">
@@ -88,6 +89,19 @@ try {
   await peek('scroll', 'top'); const same = await peek('scroll', 'top'); ok('an action that changes nothing says so', same == 'ok\nnothing on the page changed', same)
 
   await peek('open', app + '/whoami'); const bk = await peek('back'); ok('going back answers with the page it landed on', bk.includes('new page: Form'), bk)
+
+  console.log('What the first real site found, now closed')
+  const held = () => peek('js', "'['+ed.textContent.replace(/\\u00a0/g,' ')+']'")   // an editor keeps a space at its edge as a hard one
+  await peek('open', app + '/form'); await peek('open', app + '/edit')
+  const bs = await peek('key', 'Backspace'); ok('Backspace with the cursor in no field does not go back a page', !bs.includes('new page') && await peek('js', 'location.pathname') == '/edit', bs)
+  await peek('open', app + '/edit'); const edn = num(await peek('see'), 'div "one two"'); await peek('click', edn)
+  await peek('key', 'cmd+a'); const sel = await peek('js', 'String(getSelection())'); ok('cmd+a selects all of the editor the cursor is in', sel == 'one two', sel)
+  await peek('type', 'x'); await peek('key', 'cmd+z'); const undone = await held(); await peek('key', 'cmd+shift+z'); ok('cmd+z takes the typing back, and cmd+shift+z brings it again', undone == '[one two]' && await held() == '[x]', undone + ' | ' + await held())
+  // The made-up page stops each of these itself, so the person's own clipboard is neither read nor changed by this check.
+  await peek('key', 'cmd+a'); for (const k of ['c', 'x', 'v']) await peek('key', 'cmd+' + k); const cb = await peek('text', 'reached'); ok('cmd+c, cmd+x and cmd+v reach the page as copy, cut and paste', ['copy', 'cut', 'paste'].every(k => cb.includes(k + ' reached the page')), cb)
+  await peek('key', 'cmd+a'); await peek('type', 'a '); await peek('type', ' '); await peek('type', ' b'); const sp = await held(); await peek('fill', edn, ' pad ')
+  ok('type keeps a space at the start or the end and types a lone one, and fill does the same', sp == '[a   b]' && await held() == '[ pad ]', sp + ' | ' + await held())
+  await peek('click', num(await peek('see'), 'div "mine"')); await peek('key', 'cmd+a'); const mine = await peek('js', 'String(getSelection())'), took = await peek('text', 'took'); ok('a shortcut the page takes for itself is left to the page', mine == '' && took.includes('the page took cmd+a'), mine + ' | ' + took)
 
   console.log('A project with its own browser and rules')
   const proj = path.join(tmp, 'my-flow'), step = path.join(proj, '01-step'); fs.mkdirSync(step, { recursive: true })

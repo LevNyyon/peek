@@ -5,7 +5,7 @@ plain text back. A person can look in (`peek show`), sign in or do one step by h
 A project that is laid out as folders of steps (ICM) gives itself its own browser, limits and log with one file, `peek.rules`.
 The pages are drawn by the WebKit that is already in macOS; the commands and their rules are written in Blood.
 
-Apple silicon Macs, macOS 15 or newer. Version 0.5.3.
+Apple silicon Macs, macOS 15 or newer. Version 0.5.4.
 
 ## What always holds
 

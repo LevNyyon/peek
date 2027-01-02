@@ -158,11 +158,12 @@ fn press(what: str, kind: i32, r: peek.rules.Rules) -> Pressed needs { Web } {
 
 fn fill(rest: str, r: peek.rules.Rules) -> str needs { Web } {
     let c = peek.rules.split(rest)
+    let text = peek.rules.typed(rest)
     let p = press(c.verb, 1, r)
     if !p.err.is_empty() { return p.err }
     let _ = js(peek.rules.SELECT_ALL)
-    if c.rest.is_empty() { Web.key(51, 127, 0) } else { Web.type_text(c.rest) }
-    done("filled ${p.name} with ${c.rest.len()} characters")
+    if text.is_empty() { Web.key(51, 127, 0) } else { Web.type_text(text) }
+    done("filled ${p.name} with ${text.len()} characters")
 }
 
 fn key(rest: str, r: peek.rules.Rules) -> str needs { Web } {
@@ -333,6 +334,8 @@ fn tab_number(rest: str) -> u32 { (std.num.parse_u64(rest) ?? 99999u64).to_u32()
 
 fn act(line: str, r: peek.rules.Rules) -> str needs { Web, std.sys.Env, std.sys.Fs } {
     let c = peek.rules.split(line)
+    // Text for a field is typed exactly as given, so these two keep the spaces every other command drops.
+    if c.verb == "type" || c.verb == "fill" { c.rest = peek.rules.typed(line) }
     let rest: str = c.rest.clone()
     match c.verb {
         "open" | "goto" => open(rest, r)
@@ -437,7 +440,7 @@ fn act(line: str, r: peek.rules.Rules) -> str needs { Web, std.sys.Env, std.sys.
             let kept: str = if r.ask.is_empty() { "no press is kept for a person" } else { "presses named ${std.text.join(r.ask, ", ")} are for a person" }
             let scripts: str = if peek.rules.limited(r) && !r.js { "js off" } else { "js on" }
             let sealed: str = if r.strict { ", strict" } else { "" }
-            "ok: peek 0.5.3, profile $profile, ${took(out, n)}, $limits$sealed, $kept, $scripts"
+            "ok: peek 0.5.4, profile $profile, ${took(out, n)}, $limits$sealed, $kept, $scripts"
         }
         "quit" => "ok: closed"
         "help" => peek.rules.HELP

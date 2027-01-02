@@ -56,6 +56,14 @@ pub fn split(line: str) -> Cmd {
     Cmd { verb: std.text.lower(t[0..at]), rest: t[at..t.len()].trim().clone() }
 }
 
+/// The text of `type`, and of `fill` after its number: all that follows the first word and its one space, exactly as
+/// given. A space at its start or its end is part of the text.
+pub fn typed(line: str) -> str {
+    let t: str = std.text.trim_start(line)
+    let at: u64 = t.find(" ") ?? t.len()
+    if at >= t.len() { "" } else { t[at + 1..t.len()].clone() }
+}
+
 /// An address as a person types it, made whole. Pages on this computer are http, everything else https.
 pub fn address(raw: str) -> str {
     let u: str = raw.trim().clone()

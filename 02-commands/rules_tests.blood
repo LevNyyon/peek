@@ -63,6 +63,14 @@ test "the first word is the command and the rest is kept as written" {
     assert split("see").rest == ""
 }
 
+test "text for a field is kept exactly as given, with a space at its start or its end" {
+    assert typed("type word ") == "word "
+    assert typed("type  ") == " "
+    assert typed("type  two  words") == " two  words"
+    assert typed("type") == ""
+    assert typed("3 Dana ") == "Dana "
+}
+
 test "an address without a start gets https, a page on this computer gets http" {
     assert address("example.com") == "https://example.com"
     assert address("localhost:3000/x") == "http://localhost:3000/x"
